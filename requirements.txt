@@ -1,0 +1,6 @@
+playwright
+google-genai
+pydantic
+python-dotenv
+plyer
+flask

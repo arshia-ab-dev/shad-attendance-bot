@@ -1,0 +1,10 @@
+settings.json
+shad_session/
+bot_state.db
+bot_stop.flag
+attendance_log.txt
+alarm.wav
+__pycache__/
+*.pyc
+.venv/
+venv/
