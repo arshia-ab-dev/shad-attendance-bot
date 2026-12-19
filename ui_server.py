@@ -9,7 +9,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, render_template
 
-from settings_manager import load_settings, validate_settings, SETTINGS_FILE
+from settings_manager import load_settings, validate_settings, SETTINGS_FILE, get_version
 
 
 app = Flask(__name__)
@@ -81,7 +81,7 @@ def _reader_thread(proc):
 # ---- Routes ----
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", version=get_version())
 
 
 @app.route("/api/settings", methods=["GET"])

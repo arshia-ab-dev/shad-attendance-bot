@@ -8,7 +8,7 @@ from pathlib import Path
 from ai_analyzer import analyze_chat_context
 from browser_manager import ShadBrowserManager
 from notifier import Notifier
-from settings_manager import SettingsError, load_settings
+from settings_manager import SettingsError, get_version, load_settings
 from state_manager import StateManager
 
 STOP_FLAG = Path(__file__).parent / "bot_stop.flag"
@@ -76,7 +76,7 @@ def main():
         print(f"❌ خطای تنظیمات:\n{exc}")
         sys.exit(1)
 
-    print("🚀 در حال راه‌اندازی دستیار هوشمند شاد...")
+    print(f"🚀 در حال راه‌اندازی دستیار هوشمند شاد (v{get_version()})...")
     state = StateManager("bot_state.db")
     notifier = Notifier()
     browser = ShadBrowserManager(session_dir="./shad_session", headless=False)

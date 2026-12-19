@@ -121,3 +121,11 @@ def load_settings(strict: bool = True) -> dict[str, Any]:
         os.environ["GEMINI_PROXY"] = data["GEMINI_PROXY"].strip()
 
     return data
+
+VERSION_FILE = Path(__file__).parent / "VERSION"
+
+def get_version() -> str:
+    """خواندن شماره نسخه پروژه از فایل VERSION."""
+    if VERSION_FILE.exists():
+        return VERSION_FILE.read_text(encoding="utf-8").strip()
+    return "dev"
