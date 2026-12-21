@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ai_analyzer import analyze_chat_context
-from browser_manager import ShadBrowserManager
+from browser_manager import ShadBrowserManager, _is_today_label
 from notifier import Notifier
 from settings_manager import SettingsError, get_version, load_settings
 from state_manager import StateManager
@@ -120,11 +120,27 @@ def main():
                     messages = context.get("messages", [])
                     active_poll = context.get("active_poll")
 
+                    # فیلتر قطعی: فقط پیام‌ها و نظرسنجی‌های «امروز» بررسی شوند (حضورغیاب دیروز نادیده گرفته شود)
+                    all_msgs = context.get("messages", [])
+                    if any(m.get("date_label") for m in all_msgs):
+                        messages = [m for m in all_msgs if _is_today_label(m.get("date_label", ""))]
+
+                    if active_poll:
+                        poll_msg = next(
+                            (m for m in all_msgs if str(m.get("msg_id")) == str(active_poll.get("msg_id"))),
+                            None,
+                        )
+                        if poll_msg and poll_msg.get("date_label") and not _is_today_label(poll_msg["date_label"]):
+                            active_poll = None
+
                     if active_poll and active_poll.get("is_voted"):
                         active_poll = None
 
                     if not messages and not active_poll:
-                        print("   پیامی در چت یافت نشد.")
+                        if all_msgs:
+                            print("   پیام یا نظرسنجی جدیدی مربوط به «امروز» نیست.")
+                        else:
+                            print("   پیامی در چت یافت نشد.")
                         continue
 
                     last_msg = messages[-1] if messages else {}
@@ -143,16 +159,21 @@ def main():
                         active_poll = None
 
                     in_cooldown = state.is_in_cooldown(chat_name, cfg["COOLDOWN_MINUTES"])
-
-                    print("   🤖 در حال تحلیل پیام‌ها با Gemini...")
+                    
+                    provider = cfg["AI_PROVIDER"]
+                    model_label = cfg.get("LOCAL_LLM_MODEL", "") if provider == "ollama" else cfg.get("GEMINI_MODEL", "")
+                    print(f"   🤖 در حال تحلیل پیام‌ها با {provider} ({model_label})...")
                     decision = analyze_chat_context(
-                        api_key=cfg["GEMINI_API_KEY"],
-                        model_name=cfg["GEMINI_MODEL"],
+                        api_key=cfg.get("GEMINI_API_KEY", ""),
+                        model_name=cfg.get("GEMINI_MODEL", ""),
                         chat_name=chat_name,
                         messages=messages,
                         active_poll=active_poll,
                         student_info=cfg["STUDENT_INFO"],
                         in_cooldown=in_cooldown,
+                        provider=provider,
+                        local_url=cfg.get("LOCAL_LLM_URL", ""),
+                        local_model=cfg.get("LOCAL_LLM_MODEL", ""),
                     )
 
                     is_requested = decision.get("is_attendance_requested", False)

@@ -1,8 +1,13 @@
 from dotenv import load_dotenv
 load_dotenv()
+import argparse
 import json
 import logging
 import os
+import socket
+import time
+import urllib.error
+import urllib.request
 from typing import Any, Literal, Optional
 
 from google import genai
@@ -224,7 +229,7 @@ def _apply_safety_guards(
                     target_msg_id=None,
                 )
 
-        poll_msg_id = decision.target_msg_id or str(active_poll.get("msg_id", "")) or None
+        poll_msg_id = str(active_poll.get("msg_id", "")) or decision.target_msg_id or None
         return decision.model_copy(
             update={
                 "reply_text": None,
@@ -253,6 +258,225 @@ def _apply_safety_guards(
     )
 
 
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+OLLAMA_TIMEOUT_SECONDS = 300
+
+# پرامپت فشرده انگلیسی مخصوص Ollama روی CPU (~۲۰۰ توکن به‌جای ~۱۸۰۰ توکن فارسی)
+# تمام قوانین اصلی حفظ شده‌اند تا سرعت چند برابر شود و در حافظه Ollama کش (Prompt Cache) شود.
+
+SYSTEM_INSTRUCTION_OLLAMA = (
+    "You detect live attendance in Iranian school chats (Persian, Shad). "
+    "Return ONLY valid JSON:\n"
+    '{"is_attendance_requested":bool,"trigger_type":"none"|"teacher_text"|"student_wave"|"poll",'
+    '"confidence":0-100,"reason":"short Persian reason","reply_text":string|null,'
+    '"poll_option_text":string|null,"target_msg_id":string|null}\n'
+    "Rules:\n"
+    "- poll: If `poll` is present and asks about attendance (حضور/غیاب), return true, trigger_type='poll', "
+    "poll_option_text=<exact present option from poll.options, never joke/absent>, reply_text=null, target_msg_id=poll.id.\n"
+    "- teacher_text: If a recent message clearly asks students to mark attendance "
+    "(اعلام حضور / حاضر بزنید / نام بنویسید), return true, trigger_type='teacher_text', "
+    "reply_text=student.preferred_format (full name, never first name only, unless asked strictly for number/emoji).\n"
+    "- student_wave: If the last 2+ messages from DIFFERENT students say حاضر / اسم+حاضر / حاضر✅ "
+    "(even if teacher didn't ask in text, e.g. only sent live link), return true, trigger_type='student_wave', "
+    "reply_text=student.preferred_format, target_msg_id=<last msg id>.\n"
+    "- false (trigger_type='none', reply_text=null, poll_option_text=null) ONLY for: "
+    "one student saying حاضر alone without teacher request, casual talk about past absence "
+    "(دیروز غایب بودی / دیروز حاضر بودم), or non-attendance polls."
+)
+
+def _normalize_ollama_url(local_url: str) -> str:
+    """نرمال‌سازی آدرس سرور Ollama (افزودن http:// در صورت نبود و حذف / انتهایی)."""
+    url = (local_url or "").strip() or DEFAULT_OLLAMA_URL
+    if "://" not in url:
+        url = f"http://{url}"
+    return url.rstrip("/")
+
+
+def _build_compact_ollama_prompt(
+    chat_name: str,
+    messages: list[dict],
+    active_poll: dict | None,
+    student_info: dict,
+    in_cooldown: bool,
+) -> str:
+    """ساخت ورودی بسیار فشرده برای Ollama (حداکثر ۶ پیام آخر، بدون فاصله اضافه)."""
+    recent = (messages or [])[-6:]
+    msgs = [
+        {
+            "id": str(m.get("msg_id", "")),
+            "from": str(m.get("sender", "ناشناس")),
+            "txt": str(m.get("text", ""))[:180],
+            "in": bool(m.get("is_incoming", True)),
+        }
+        for m in recent
+    ]
+    poll = None
+    if active_poll and isinstance(active_poll, dict) and active_poll.get("options"):
+        poll = {
+            "id": str(active_poll.get("msg_id", "")),
+            "q": str(active_poll.get("question", "")),
+            "options": [str(opt) for opt in active_poll.get("options", [])],
+        }
+    payload = {
+        "chat": chat_name,
+        "student": {
+            "full_name": (student_info or {}).get("full_name", ""),
+            "preferred_format": (student_info or {}).get("preferred_format")
+            or (student_info or {}).get("default_reply")
+            or (student_info or {}).get("full_name", ""),
+        },
+        "poll": poll,
+        "msgs": msgs,
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _describe_ollama_error(exc: Exception, base_url: str, model: str) -> str:
+    """تبدیل خطاهای فنی ارتباط با Ollama به پیام شفاف فارسی."""
+    if isinstance(exc, urllib.error.HTTPError):
+        detail = ""
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw)
+                detail = str(parsed.get("error", raw)) if isinstance(parsed, dict) else raw
+            except ValueError:
+                detail = raw
+        except Exception:
+            detail = ""
+        if exc.code == 404 and "not found" in detail.lower():
+            return (
+                f"مدل «{model}» روی سرور Ollama نصب نیست. "
+                f"ابتدا دستور `ollama pull {model}` را اجرا کنید."
+            )
+        return f"سرور Ollama ({base_url}) با کد HTTP {exc.code} خطا داد: {detail or exc.reason}"
+
+    if isinstance(exc, urllib.error.URLError):
+        if isinstance(exc.reason, (socket.timeout, TimeoutError)):
+            return (
+                f"سرور Ollama ({base_url}) در {OLLAMA_TIMEOUT_SECONDS} ثانیه پاسخ نداد. "
+                "مدل سنگین است؛ مدل کوچک‌تری انتخاب کنید."
+            )
+        return (
+            f"اتصال به سرور Ollama در آدرس {base_url} برقرار نشد ({exc.reason}). "
+            "مطمئن شوید Ollama اجرا شده است."
+        )
+
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return (
+            f"سرور Ollama ({base_url}) در {OLLAMA_TIMEOUT_SECONDS} ثانیه پاسخ نداد. "
+            "مدل سنگین است؛ مدل کوچک‌تری انتخاب کنید."
+        )
+
+    if isinstance(exc, ValueError):
+        return f"پاسخ Ollama معتبر یا مطابق ساختار AttendanceDecision نبود: {exc}"
+
+    return f"خطای ناشناخته در ارتباط با Ollama: {exc}"
+
+
+def _ollama_chat_once(endpoint: str, payload: dict[str, Any]) -> AttendanceDecision:
+    """یک درخواست POST به /api/chat و پارس خروجی به AttendanceDecision."""
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=OLLAMA_TIMEOUT_SECONDS) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    # لاگ آمار واقعی سرعت و کش شدن پرامپت
+    p_tok = data.get("prompt_eval_count", 0)
+    c_tok = data.get("prompt_eval_cached_count", 0)
+    e_tok = data.get("eval_count", 0)
+    logger.info(
+        "آمار Ollama -> ورودی: %s توکن (کش‌شده: %s) | خروجی: %s توکن",
+        p_tok, c_tok, e_tok,
+    )
+
+    content = ((data.get("message") or {}).get("content") or "").strip()
+    if not content:
+        raise ValueError("بخش message.content در پاسخ Ollama خالی بود.")
+    return AttendanceDecision.model_validate_json(content)
+
+
+def _analyze_with_ollama(
+    local_url: str,
+    local_model: str,
+    chat_name: str,
+    messages: list[dict],
+    active_poll: dict | None,
+    student_info: dict,
+    in_cooldown: bool,
+) -> dict:
+    """تحلیل بافتار چت با مدل محلی Ollama (بهینه‌شده برای CPU لپ‌تاپ)."""
+    model = (local_model or "").strip()
+    if not model:
+        return _make_fallback_decision("نام مدل محلی (local_model) مشخص نشده است.")
+
+    has_poll = bool(active_poll and isinstance(active_poll, dict) and active_poll.get("options"))
+    if not messages and not has_poll:
+        return _make_fallback_decision("هیچ پیام یا نظرسنجی فعالی برای تحلیل وجود ندارد.")
+
+    base_url = _normalize_ollama_url(local_url)
+    endpoint = f"{base_url}/api/chat"
+
+    if not has_poll and messages and messages[-1].get("is_incoming") is False:
+        return _make_fallback_decision("آخرین پیام از سمت خودمان است؛ بررسی مجدد لازم نیست.")
+    try:
+        user_prompt = _build_compact_ollama_prompt(
+            chat_name=chat_name,
+            messages=messages,
+            active_poll=active_poll,
+            student_info=student_info,
+            in_cooldown=in_cooldown,
+        )
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": SYSTEM_INSTRUCTION_OLLAMA},
+                {"role": "user", "content": user_prompt},
+            ],
+            "stream": False,
+            "think": False,
+            "format": "json",
+            "keep_alive": "30m",
+            "options": {"num_ctx": 2048, "num_predict": 180, "temperature": 0.0},
+        }
+
+        try:
+            decision = _ollama_chat_once(endpoint, payload)
+        except urllib.error.HTTPError as http_exc:
+            # فقط اگر سرور Ollama قدیمی باشد و کلید think را نشناسد، بدون آن تکرار کن (روی Timeout تکرار نکن!)
+            body_text = ""
+            try:
+                body_text = http_exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            if http_exc.code == 400 and "think" in body_text.lower():
+                logger.warning("این نسخه Ollama فیلد think را نمی‌پذیرد؛ تلاش بدون think...")
+                payload.pop("think", None)
+                decision = _ollama_chat_once(endpoint, payload)
+            else:
+                raise urllib.error.HTTPError(
+                    http_exc.url, http_exc.code, body_text or http_exc.reason, http_exc.headers, None
+                ) from http_exc
+
+        final_decision = _apply_safety_guards(
+            decision=decision,
+            messages=messages,
+            active_poll=active_poll,
+            in_cooldown=in_cooldown,
+        )
+        return final_decision.model_dump()
+
+    except Exception as exc:
+        reason = _describe_ollama_error(exc, base_url, model)
+        logger.error("خطا هنگام تحلیل بافتار چت '%s' با Ollama: %s", chat_name, reason)
+        return _make_fallback_decision(f"خطا در تحلیل با Ollama: {reason}")
+
 def analyze_chat_context(
     api_key: str,
     model_name: str,
@@ -261,12 +485,36 @@ def analyze_chat_context(
     active_poll: dict | None,
     student_info: dict,
     in_cooldown: bool,
+    provider: str = "gemini",
+    local_url: str = "",
+    local_model: str = "",
 ) -> dict:
     """
-    تحلیل بافتار چت مدرسه (شاد) با استفاده از Gemini و برگرداندن تصمیم ساختاریافته حضورغیاب.
+    تحلیل بافتار چت مدرسه (شاد) با Gemini یا Ollama محلی و برگرداندن تصمیم ساختاریافته حضورغیاب.
+
+    - provider="gemini" (پیش‌فرض): از google-genai با `api_key` و `model_name` استفاده می‌کند.
+    - provider="ollama": فقط از `local_url` و `local_model` استفاده می‌شود و `api_key` لازم نیست.
 
     خروجی یک dict معادل مدل Pydantic `AttendanceDecision` است.
     """
+    provider_name = (provider or "gemini").strip().lower()
+
+    if provider_name == "ollama":
+        return _analyze_with_ollama(
+            local_url=local_url,
+            local_model=local_model,
+            chat_name=chat_name,
+            messages=messages,
+            active_poll=active_poll,
+            student_info=student_info,
+            in_cooldown=in_cooldown,
+        )
+
+    if provider_name != "gemini":
+        return _make_fallback_decision(
+            f"ارائه‌دهنده ناشناخته «{provider}» است؛ مقادیر مجاز: gemini یا ollama."
+        )
+
     if not api_key or not api_key.strip():
         return _make_fallback_decision("کلید API گوگل (api_key) مقداردهی نشده است.")
 
@@ -358,8 +606,35 @@ def analyze_chat_context(
         return _make_fallback_decision(f"خطا در تحلیل هوش مصنوعی: {exc}")
 
 
+# برای اجرای تست‌ها روی Ollama محلی این مقدار را True کنید (یا برنامه را با آرگومان --ollama اجرا کنید)
+USE_OLLAMA = False
+
+
+def _parse_cli_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="تست تحلیلگر حضورغیاب شاد (Gemini یا Ollama محلی)")
+    parser.add_argument(
+        "--ollama",
+        action="store_true",
+        help="اجرای تست‌ها روی مدل محلی Ollama به‌جای Gemini",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.getenv("OLLAMA_MODEL", "gemma4:12b"),
+        help="نام مدل Ollama (پیش‌فرض: gemma4:12b یا متغیر OLLAMA_MODEL)",
+    )
+    parser.add_argument(
+        "--url",
+        default=os.getenv("OLLAMA_URL", DEFAULT_OLLAMA_URL),
+        help="آدرس سرور Ollama (پیش‌فرض: متغیر OLLAMA_URL یا http://localhost:11434)",
+    )
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+
+    args = _parse_cli_args()
+    use_ollama = USE_OLLAMA or args.ollama
 
     # برای تست واقعی، کلید API خود را در متغیر محیطی GEMINI_API_KEY قرار دهید
     API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
@@ -369,7 +644,7 @@ if __name__ == "__main__":
         "first_name": "امیرحسین",
         "last_name": "رضایی",
         "full_name": "امیرحسین رضایی",
-        "default_format": "امیرحسین رضایی - حاضر",
+        "preferred_format": "امیرحسین رضایی - حاضر",
     }
 
     test_scenarios = [
@@ -414,28 +689,36 @@ if __name__ == "__main__":
         },
     ]
 
-    if not API_KEY:
-        print("⚠️ متغیر محیطی GEMINI_API_KEY تنظیم نشده است. اجرای نمونه برای نمایش مدیریت خطا:")
-        demo_result = analyze_chat_context(
-            api_key=API_KEY,
-            model_name=MODEL_NAME,
-            chat_name=test_scenarios[0]["chat_name"],
-            messages=test_scenarios[0]["messages"],
-            active_poll=test_scenarios[0]["active_poll"],
+    def _run(scenario: dict) -> dict:
+        common: dict[str, Any] = dict(
+            chat_name=scenario["chat_name"],
+            messages=scenario["messages"],
+            active_poll=scenario["active_poll"],
             student_info=sample_student,
-            in_cooldown=test_scenarios[0]["in_cooldown"],
+            in_cooldown=scenario["in_cooldown"],
         )
+        if use_ollama:
+            return analyze_chat_context(
+                api_key="",
+                model_name="",
+                provider="ollama",
+                local_url=args.url,
+                local_model=args.model,
+                **common,
+            )
+        return analyze_chat_context(api_key=API_KEY, model_name=MODEL_NAME, **common)
+
+    if not use_ollama and not API_KEY:
+        print("⚠️ متغیر محیطی GEMINI_API_KEY تنظیم نشده است. اجرای نمونه برای نمایش مدیریت خطا:")
+        demo_result = _run(test_scenarios[0])
         print(json.dumps(demo_result, ensure_ascii=False, indent=2))
     else:
+        if use_ollama:
+            print(f"🖥️ اجرای تست‌ها روی Ollama محلی — مدل: {args.model} — آدرس: {args.url}")
         for scenario in test_scenarios:
             print(f"\n{'=' * 60}\n{scenario['title']}")
-            result = analyze_chat_context(
-                api_key=API_KEY,
-                model_name=MODEL_NAME,
-                chat_name=scenario["chat_name"],
-                messages=scenario["messages"],
-                active_poll=scenario["active_poll"],
-                student_info=sample_student,
-                in_cooldown=scenario["in_cooldown"],
-            )
+            started = time.perf_counter()
+            result = _run(scenario)
+            elapsed = time.perf_counter() - started
             print(json.dumps(result, ensure_ascii=False, indent=2))
+            print(f"⏱️ زمان پاسخ: {elapsed:.1f} ثانیه")

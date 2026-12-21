@@ -263,6 +263,20 @@ input.ltr-in:placeholder-shown,input[type=number]:placeholder-shown{direction:rt
   width:32px;height:32px;border-radius:9px;border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:16px
 }
 .icon-btn:hover{background:rgba(255,255,255,.07);color:var(--text)}
+/* segmented control (انتخاب ارائه‌دهنده) */
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:5px;background:#0c1527;border:1px solid var(--line-2);border-radius:14px}
+.seg-item{position:relative}
+.seg-item input{position:absolute;inset:0;opacity:0;pointer-events:none}
+.seg-item label{
+  display:flex;flex-direction:column;align-items:center;gap:0;text-align:center;cursor:pointer;
+  padding:9px 12px;border-radius:10px;color:var(--muted);font-weight:700;border:1px solid transparent;transition:.15s
+}
+.seg-item label small{font-weight:400;font-size:12px;color:var(--dim)}
+.seg-item label:hover{background:rgba(255,255,255,.04);color:var(--text)}
+.seg-item input:checked+label{background:rgba(56,189,248,.16);border-color:var(--accent);color:#bae6fd}
+.seg-item input:checked+label small{color:#7dd3fc}
+.seg-item input:focus-visible+label{outline:2px solid var(--accent);outline-offset:2px}
+.field.invalid .seg{border-color:var(--err);box-shadow:0 0 0 3px rgba(248,113,113,.14)}
 .inline-action{
   background:none;border:0;color:var(--accent);cursor:pointer;font-size:12px;padding:0;margin-inline-start:auto
 }
@@ -488,8 +502,24 @@ tbody tr:hover{background:rgba(255,255,255,.03)}
         <!-- AI & network -->
         <section class="card sec">
           <h2><span class="ico" aria-hidden="true">✨</span>هوش مصنوعی و شبکه</h2>
-          <p class="sub">اتصال به Gemini و تنظیم پروکسی.</p>
-          <div class="cols">
+          <p class="sub">ارائه‌دهنده‌ی هوش مصنوعی را انتخاب کنید؛ فقط فیلدهای همان ارائه‌دهنده نمایش داده می‌شود.</p>
+
+          <div class="field" data-key="AI_PROVIDER" style="margin-bottom:16px">
+            <span class="lbl" id="provLbl">ارائه‌دهنده‌ی هوش مصنوعی <span class="key">AI_PROVIDER</span></span>
+            <div class="seg" role="radiogroup" aria-labelledby="provLbl" id="provSeg">
+              <div class="seg-item">
+                <input type="radio" name="AI_PROVIDER" id="prov_gemini" value="gemini">
+                <label for="prov_gemini"><span class="seg-t">☁️ Gemini</span><small>ابری</small></label>
+              </div>
+              <div class="seg-item">
+                <input type="radio" name="AI_PROVIDER" id="prov_ollama" value="ollama">
+                <label for="prov_ollama"><span class="seg-t">🖥️ Ollama</span><small>محلی</small></label>
+              </div>
+            </div>
+            <p class="hint" id="provHint">هنوز انتخاب نشده است؛ یکی از دو گزینه را انتخاب کنید تا فیلدهای مربوط نمایش داده شود.</p>
+          </div>
+
+          <div class="cols" id="grpGemini" hidden>
             <div class="field span-2" data-key="GEMINI_API_KEY">
               <label for="f_api_key">کلید API جمینای <span class="key">GEMINI_API_KEY</span></label>
               <div class="pw">
@@ -499,8 +529,8 @@ tbody tr:hover{background:rgba(255,255,255,.03)}
             </div>
             <div class="field" data-key="GEMINI_PROXY">
               <label for="f_proxy">پروکسی <span class="key">GEMINI_PROXY</span></label>
-              <input id="f_proxy" class="ltr-in" type="text" spellcheck="false" placeholder="مثلاً: http://127.0.0.1:1080">
-              <p class="hint">مثلاً <code>http://127.0.0.1:1080</code> — در صورت استفاده از TUN سراسری خالی بگذارید.</p>
+              <input id="f_proxy" class="ltr-in" type="text" spellcheck="false" placeholder="مثلاً: http://127.0.0.1:10810">
+              <p class="hint">مثلاً <code>http://127.0.0.1:10810</code> — در صورت استفاده از TUN سراسری خالی بگذارید.</p>
             </div>
             <div class="field" data-key="GEMINI_MODEL">
               <label for="f_model">مدل <span class="key">GEMINI_MODEL</span></label>
@@ -511,6 +541,24 @@ tbody tr:hover{background:rgba(255,255,255,.03)}
                 <option value="gemini-3.8-flash"></option>
               </datalist>
               <p class="hint">از پیشنهادها انتخاب کنید یا نام مدل را آزادانه تایپ کنید.</p>
+            </div>
+          </div>
+
+          <div class="cols" id="grpOllama" hidden>
+            <div class="field" data-key="LOCAL_LLM_URL">
+              <label for="f_llm_url">آدرس سرور محلی <span class="key">LOCAL_LLM_URL</span></label>
+              <input id="f_llm_url" class="ltr-in" type="text" spellcheck="false" placeholder="مثلاً: http://127.0.0.1:11434">
+              <p class="hint">آدرس سرویس Ollama که روی همین سیستم (یا شبکه‌ی محلی) در حال اجراست.</p>
+            </div>
+            <div class="field" data-key="LOCAL_LLM_MODEL">
+              <label for="f_llm_model">مدل محلی <span class="key">LOCAL_LLM_MODEL</span></label>
+              <input id="f_llm_model" class="ltr-in" type="text" spellcheck="false" list="ollamaModels" placeholder="مثلاً: qwen3.5:4b">
+              <datalist id="ollamaModels">
+                <option value="qwen3.5:4b"></option>
+                <option value="qwen3.5:9b"></option>
+                <option value="gemma4:12b-it-qat"></option>
+              </datalist>
+              <p class="hint">از پیشنهادها انتخاب کنید یا نام مدلِ نصب‌شده روی Ollama را آزادانه تایپ کنید.</p>
             </div>
           </div>
         </section>
@@ -690,6 +738,9 @@ const DAYS = [ // مقدار = weekday() پایتون
 ];
 
 const FIELD_LABELS = {
+  AI_PROVIDER: 'ارائه‌دهنده هوش مصنوعی',
+  LOCAL_LLM_URL: 'آدرس سرور محلی (Ollama)',
+  LOCAL_LLM_MODEL: 'مدل محلی (Ollama)',
   GEMINI_API_KEY: 'کلید API جمینای',
   GEMINI_PROXY: 'پروکسی',
   GEMINI_MODEL: 'مدل جمینای',
@@ -728,6 +779,7 @@ const state = {
 let savedSnapshot = null;       // آخرین وضعیت ذخیره‌شده فرم
 let savedSettings = {};          // آخرین تنظیمات خوانده‌شده از سرور
 let tri = { SAFE_MODE: null, IGNORE_SCHEDULE: null };
+let provider = null;             // null | 'gemini' | 'ollama'
 let classes = [];
 let days = new Set();
 
@@ -1244,6 +1296,20 @@ for (const [key, ids] of Object.entries(SWITCHES)) {
   });
 }
 
+/* --- انتخابگر ارائه‌دهنده (Gemini / Ollama) --- */
+function renderProvider() {
+  $$('input[name="AI_PROVIDER"]').forEach(r => { r.checked = r.value === provider; });
+  $('#grpGemini').hidden = provider !== 'gemini';
+  $('#grpOllama').hidden = provider !== 'ollama';
+  $('#provHint').hidden  = provider !== null;
+}
+$('#provSeg').addEventListener('change', e => {
+  if (!e.target.matches('input[name="AI_PROVIDER"]')) return;
+  provider = e.target.value;
+  clearInvalid('AI_PROVIDER');
+  renderProvider(); markDirty();
+});
+
 /* --- فهرست کلاس‌ها --- */
 function renderClasses() {
   const ul = $('#classList');
@@ -1312,6 +1378,9 @@ function fillForm(s) {
   el('f_api_key').value = str(s.GEMINI_API_KEY);
   el('f_proxy').value   = str(s.GEMINI_PROXY);
   el('f_model').value   = str(s.GEMINI_MODEL);
+  el('f_llm_url').value   = str(s.LOCAL_LLM_URL);
+  el('f_llm_model').value = str(s.LOCAL_LLM_MODEL);
+  provider = (s.AI_PROVIDER === 'gemini' || s.AI_PROVIDER === 'ollama') ? s.AI_PROVIDER : null;
   el('f_first').value   = str(si.first_name);
   el('f_last').value    = str(si.last_name);
   el('f_full').value    = str(si.full_name);
@@ -1328,7 +1397,7 @@ function fillForm(s) {
   el('f_imin').value  = str(s.CHECK_INTERVAL_MIN);
   el('f_imax').value  = str(s.CHECK_INTERVAL_MAX);
   el('f_cool').value  = str(s.COOLDOWN_MINUTES);
-  renderClasses(); renderDays(); renderSwitches(); updateTimeHints();
+  renderProvider(); renderClasses(); renderDays(); renderSwitches(); updateTimeHints();
   clearAllInvalid();
 }
 
@@ -1341,9 +1410,12 @@ function num(id) {
 
 function collect() {
   return {
+    AI_PROVIDER: provider,                       // 'gemini' | 'ollama' | null (تعیین‌نشده)
     GEMINI_API_KEY: el('f_api_key').value.trim(),
     GEMINI_PROXY: el('f_proxy').value.trim(),
     GEMINI_MODEL: el('f_model').value.trim(),
+    LOCAL_LLM_URL: el('f_llm_url').value.trim(),
+    LOCAL_LLM_MODEL: el('f_llm_model').value.trim(),
     STUDENT_INFO: {
       first_name: el('f_first').value.trim(),
       last_name: el('f_last').value.trim(),
@@ -1466,7 +1538,8 @@ $('#form').addEventListener('submit', async ev => {
 
   // سوییچ‌ها نباید بدون تصمیم کاربر به‌صورت پیش‌فرض ذخیره شوند
   const local = [];
-  if (payload.SAFE_MODE === null)       local.push({ field: 'SAFE_MODE', message: 'هنوز تعیین نشده است؛ روشن یا خاموش بودن آن را مشخص کنید.' });
+  if (payload.AI_PROVIDER === null)     local.push({ field: 'AI_PROVIDER', message: 'هنوز انتخاب نشده است؛ Gemini (ابری) یا Ollama (محلی) را انتخاب کنید.' });
+  if (payload.SAFE_MODE === null)      local.push({ field: 'SAFE_MODE', message: 'هنوز تعیین نشده است؛ روشن یا خاموش بودن آن را مشخص کنید.' });
   if (payload.IGNORE_SCHEDULE === null) local.push({ field: 'IGNORE_SCHEDULE', message: 'هنوز تعیین نشده است؛ روشن یا خاموش بودن آن را مشخص کنید.' });
   if (local.length) { reportFormErrors(local, 'پیش از ذخیره، این موارد را تعیین کنید:'); return; }
 
@@ -1515,7 +1588,7 @@ $('#form').addEventListener('submit', async ev => {
     $('#panel-control').hidden = h !== 'control';
     $('#panel-settings').hidden = h !== 'settings';
   }
-  renderClasses(); renderSwitches(); updateTimeHints(); renderStatus();
+  renderProvider(); renderClasses(); renderSwitches(); updateTimeHints(); renderStatus();
   await Promise.all([loadSettings({ quiet: true }), refreshStatus()]);
   pollLogs();
   setInterval(pollLogs, 1000);

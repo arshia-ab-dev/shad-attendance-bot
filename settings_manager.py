@@ -22,13 +22,22 @@ def validate_settings(data: Any) -> list[str]:
     if not isinstance(data, dict):
         return ["ساختار فایل settings.json باید یک آبجکت JSON معتبر باشد."]
 
-    # 1. کلید و مدل و پروکسی جمنای
-    if not _is_nonempty_str(data.get("GEMINI_API_KEY")):
-        errors.append("GEMINI_API_KEY تنظیم نشده است.")
-    if "GEMINI_PROXY" not in data or not isinstance(data.get("GEMINI_PROXY"), str):
-        errors.append("کلید GEMINI_PROXY باید به صورت رشته وجود داشته باشد (در صورت عدم نیاز خالی بگذارید).")
-    if not _is_nonempty_str(data.get("GEMINI_MODEL")):
-        errors.append("GEMINI_MODEL مشخص نشده است.")
+    # 1. انتخاب ارائه‌دهنده هوش مصنوعی (gemini یا ollama)
+    provider = data.get("AI_PROVIDER")
+    if provider not in ("gemini", "ollama"):
+        errors.append("AI_PROVIDER باید یکی از مقادیر 'gemini' یا 'ollama' باشد.")
+    elif provider == "gemini":
+        if not _is_nonempty_str(data.get("GEMINI_API_KEY")):
+            errors.append("GEMINI_API_KEY تنظیم نشده است.")
+        if "GEMINI_PROXY" not in data or not isinstance(data.get("GEMINI_PROXY"), str):
+            errors.append("کلید GEMINI_PROXY باید به صورت رشته وجود داشته باشد (در صورت عدم نیاز خالی بگذارید).")
+        if not _is_nonempty_str(data.get("GEMINI_MODEL")):
+            errors.append("GEMINI_MODEL مشخص نشده است.")
+    else:  # ollama
+        if not _is_nonempty_str(data.get("LOCAL_LLM_URL")):
+            errors.append("LOCAL_LLM_URL مشخص نشده است (مثلاً http://127.0.0.1:11434).")
+        if not _is_nonempty_str(data.get("LOCAL_LLM_MODEL")):
+            errors.append("LOCAL_LLM_MODEL مشخص نشده است (مثلاً qwen3.5:4b).")
 
     # 2. مشخصات دانش‌آموز
     student = data.get("STUDENT_INFO")
